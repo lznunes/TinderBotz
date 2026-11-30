@@ -1,0 +1,155 @@
+REFATORACAO DO TINDERBOTZ
+Data: 02/11/2026
+
+OBJETIVO
+Refatorar a configuracao de distribuicao e corrigir falhas observadas nos
+modelos de dados, na importacao da sessao e no armazenamento de imagens.
+O arquivo setup.cfg e a fonte central da configuracao do pacote.
+
+ARQUIVOS E ALTERACOES
+
+setup.cfg
+- Substitui description-file pelos metadados de descricao longa do setuptools.
+- Centraliza nome, versao, autoria, licenca, classificadores e dependencias.
+- Descobre tinderbotz e seus subpacotes, incluindo tinderbotz.helpers, antes
+  omitido na lista fixa de setup.py.
+- Mantem as versoes existentes de Selenium, ChromeDriver e Pillow.
+- Declara requests, importado diretamente pelo projeto.
+- Oferece o extra analysis para deepface, opencv-python e numpy, usados pela
+  analise opcional de imagens. Esses tres pacotes continuam sem versao fixa.
+
+setup.py e requirements.txt
+- setup.py passa a ser uma entrada minima para setuptools.
+- requirements.txt instala .[analysis], preservando as dependencias de analise
+  da lista anterior e evitando duplicar a configuracao.
+- Execute a instalacao a partir da raiz do repositorio.
+
+tinderbotz/helpers/match.py
+- Corrige o construtor de Match para passar campos por nome a Geomatch.
+- Antes, distancia, interesses e URLs ocupavam as posicoes de lifestyle,
+  basics e anthem. Os campos corretos agora recebem seus respectivos valores.
+- Preserva a assinatura publica e as chaves do dicionario de Match.
+
+tinderbotz/helpers/storage_helper.py
+- Troca recursao por um laco com o mesmo limite de 20 tentativas.
+- Define timeout de 30 segundos por requisicao e fecha as respostas.
+- Mantem as esperas crescentes entre falhas de rede.
+- Usa pathlib para aceitar diretorios relativos e absolutos.
+- Le e converte imagens em memoria, eliminando temporarios de nome fixo.
+- Preserva nomes baseados no MD5 dos pixels e o retorno do hash.
+- Aceita extensoes JPG/WEBP em maiusculas e URLs com parametros.
+- Retorna None para extensoes nao suportadas, sem tentar abrir arquivo ausente.
+- Captura falhas de rede/IO na etapa de download; erros de decodificacao e de
+  gravacao continuam sendo propagados para o chamador.
+
+tinderbotz/session.py
+- Usa import undetected_chromedriver as uc. O submodulo v2 nao esta presente
+  no pacote instalado no ambiente e impedia importar tinderbotz.
+
+tests/test_refactor.py
+- Testes de regressao para campos de Match, descoberta de subpacotes,
+  dependencias, imagens JPG/WEBP, caminhos absolutos, repeticao de imagens,
+  URLs com parametros, extensoes invalidas e limite de tentativas.
+- Downloads e esperas sao simulados; os testes nao acessam contas.
+
+COMO INSTALAR
+Na raiz do repositorio, com um ambiente virtual ativado:
+  python -m pip install -e .
+Para incluir as dependencias de analise de imagens:
+  python -m pip install -e ".[analysis]"
+Ou, para o conjunto equivalente ao requirements.txt anterior:
+  python -m pip install -r requirements.txt
+
+COMO VALIDAR
+  python -m unittest discover -s tests -v
+  python -m compileall -q tinderbotz tests setup.py
+  git diff --check
+
+LIMITES
+Esta refatoracao cobre os problemas acima; nao reescreve toda a automacao.
+Nao foi realizado login, abertura do Chrome, download real nem analise facial.
+Seletores e fluxos do site ainda precisam de validacao manual com navegador.
+Nao houve atualizacao geral de dependencias nem garantia de compatibilidade
+com todas as versoes atuais de Python e Chrome.
+Alteracoes preexistentes em .gitignore, arquivos Node e .venv foram preservadas.
+
+RESULTADO DA VALIDACAO LOCAL
+- 5 testes passaram.
+- Compilacao dos arquivos Python concluiu sem erros.
+- git diff --check concluiu sem problemas de espacos no diff.
+- import tinderbotz executou com sucesso apos a correcao da importacao.
+
+CORRECAO DA INICIALIZACAO DO CHROME
+- Session verifica se existe um executavel antes de iniciar o driver.
+- O caminho pode ser passado por browser_executable_path ou CHROME_BINARY.
+- No WSL, instale Chrome/Chromium Linux no mesmo ambiente do Python.
+- A rotina atexit so e registrada depois que o driver inicia com sucesso,
+  evitando AttributeError ao encerrar uma inicializacao incompleta.
+- Corrigida a criacao do arquivo First Run em perfis sem barra final.
+- Testes de inicializacao simulam navegador ausente, falha do driver,
+  caminho por variavel de ambiente e sucesso com perfil em subdiretorios.
+
+ATUALIZACAO: CHROMEDRIVER 114 INCOMPATIVEL COM CHROME 156
+A integracao agora usa webdriver.Chrome do Selenium e Selenium Manager.
+Esta alteracao substitui o undetected-chromedriver, cujo gerenciador antigo
+baixava o driver 114. Selenium requerido: >=4.26,<5. As dependencias
+undetected-chromedriver e webdriver-manager foram retiradas da configuracao.
+O modo headless usa --headless=new e as opcoes sao passadas separadamente.
+O executavel ainda pode ser definido por CHROME_BINARY ou pelo construtor.
+Atualize a instalacao na raiz com:
+  python -m pip install --upgrade -e .
+O primeiro inicio pode baixar o driver e precisa de acesso a internet.
+Esta mudanca usa automacao padrao do Selenium e nao preserva as modificacoes
+especificas do undetected-chromedriver. Login e seletores exigem validacao.
+Referencia: https://www.selenium.dev/documentation/selenium_manager/
+Validacao apos a migracao:
+- Selenium 4.52.0 instalado no .venv; 9 testes passaram nesse ambiente.
+- Teste real em modo headless abriu uma pagina HTML local com sucesso.
+- Chrome 156.0.8078.79 e ChromeDriver 156.0.8078.80.
+- Nenhum login ou acesso ao Tinder foi realizado durante o teste.
+
+CANCELAMENTO ANTES DO LOGIN
+No terminal que executa auto_swipe.py, pressione Ctrl+C para cancelar.
+O script trata a interrupcao e fecha a sessao em finally, sem iniciar likes.
+Session.close() permite encerramento explicito e pode ser chamado novamente.
+Fechar a janela e detectado quando o Selenium retorna sessao/janela ausente.
+Se o terminal estiver esperando ENTER, use Ctrl+C para cancelar a espera.
+
+LOGIN MANUAL NO AUTO_SWIPE
+Causa do fechamento observado: os logins automaticos de exemplo usam
+credenciais ficticias e encerram o processo quando um seletor nao aparece
+no prazo do LoginHelper. auto_swipe.py agora usa Session.login_manually().
+O usuario faz login na janela, inclusive verificacoes solicitadas pelo site,
+e pressiona ENTER no terminal quando concluir. Se o login nao for detectado,
+o script permite tentar novamente, sem prazo de 7 segundos nessa espera.
+Apos reconhecer o login, o script pede s para iniciar a rotina de likes.
+Ctrl+C cancela e fecha a sessao. Os metodos antigos de login seguem disponiveis
+para scripts existentes, mas nao sao usados no novo fluxo de auto_swipe.py.
+
+POPUPS DURANTE LIKES E DISLIKES
+O loop de likes agora verifica avisos antes e depois de cada acao.
+PopupHelper procura dialogs visiveis e botoes identificados por texto,
+aria-label ou title, em ingles e portugues: Close, No Thanks, Not Now,
+Fechar, Agora nao, Voltar ao Tinder e outras recusas explicitas.
+Foram removidos cliques por posicao (button[2]) e refresh automatico.
+Cada verificacao tenta fechar no maximo cinco popups, reavaliando a pagina.
+Quando nao reconhece uma opcao de fechar, pausa as acoes e solicita fechar
+manualmente no navegador e pressionar ENTER no terminal. Ctrl+C cancela.
+Nao existe garantia de fechar qualquer popup: novos layouts e rotulos
+precisam ser identificados e adicionados. Avisos do proprio navegador ou
+sistema operacional nao sao dialogs HTML controlados por este helper.
+
+HEADLESS E RESTAURACAO DE LOGIN
+Use python auto_swipe.py para abrir a janela e concluir o login manual.
+Encerre com Ctrl+C antes de iniciar outra instancia com o mesmo perfil.
+Depois execute python auto_swipe.py --headless.
+O script usa o chrome_profile ao lado de auto_swipe.py em ambos os modos.
+Em headless, o login salvo e verificado por ate 30 segundos, sem perguntas
+repetidas. Verifica a rota /app/ e um controle visivel da area autenticada.
+Se a sessao expirou, foi bloqueada ou a pagina nao foi reconhecida, encerra
+com orientacao para autenticar novamente no modo visivel. Nao ha garantia de
+que o site reutilize o login em headless; isso depende da autenticacao do site.
+Popup desconhecido em headless tambem encerra com orientacao para modo visivel.
+A confirmacao s para iniciar os likes continua no terminal apos reconhecer login.
+Foram preservados os valores encontrados no script: 3000 likes e sleep=0.5;
+a mensagem de confirmacao foi corrigida para exibir essa quantidade.

@@ -6,7 +6,7 @@ from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.common.keys import Keys
 import time
 import re
-from tinderbotz.helpers.xpaths import content
+from tinderbotz.helpers.xpaths import content, NO_PROFILES, PROFILE_CARD, PROFILE_SLIDER, ACTIVE_PROFILE_CARD, PROFILE_PHOTOS
 from datetime import datetime
 
 class GeomatchHelper:
@@ -20,100 +20,102 @@ class GeomatchHelper:
         if "/app/recs" not in self.browser.current_url:
             self._get_home_page()
 
-    def like(self)->bool:
+    def no_profiles_available(self):
+        return any(element.is_displayed() for element in
+                   self.browser.find_elements(By.XPATH, NO_PROFILES))
+
+    def wait_for_profiles(self):
+        # Synchronous waiting keeps one recovery cycle per swipe worker.
+        while self.no_profiles_available():
+            self._pending_swipe = None
+            print("NO_PROFILES_AVAILABLE")
+            time.sleep(300)
+            self.browser.refresh()
+            try:
+                WebDriverWait(self.browser, self.delay).until(
+                    lambda _: self.no_profiles_available() or self._profile_signature())
+            except TimeoutException:
+                # The next swipe still requires a valid card; never refresh in a tight loop.
+                pass
+
+    def _visible_profile(self):
+        # Older layouts expose only the slider, without a named card container.
+        for xpath in (ACTIVE_PROFILE_CARD, PROFILE_CARD, PROFILE_SLIDER):
+            for element in self.browser.find_elements(By.XPATH, xpath):
+                if (element.is_displayed() and element.get_attribute('aria-hidden') != 'true'
+                        and element.get_dom_attribute('inert') is None):
+                    return element
+        return None
+
+    def _profile_signature(self):
+        card = self._visible_profile()
+        if card is None:
+            return None
+        photos = card.find_elements(By.XPATH, PROFILE_PHOTOS)
+        photos = photos or [card]
+        images = []
+        for photo in photos:
+            # Ignore transforms/animation styles; only image identity matters.
+            background = photo.value_of_css_property('background-image')
+            if background and background != 'none':
+                images.append(background)
+            for image in photo.find_elements(By.XPATH, './/img[@src]'):
+                images.append(image.get_attribute('src'))
+        return (card.text, tuple(images)) if card.text or images else None
+
+    def _swipe(self, key):
+        self.wait_for_profiles()
         try:
-            # need to find better way
-            #if 'profile' in self.browser.current_url:
-            #    xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]/div[2]/div/div/div[4]/button'
-
-                # wait for element to appear
-            #    WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-            #        (By.XPATH, xpath)))
-
-                # locate like button
-            #    like_button = self.browser.find_element(By.XPATH, xpath)
-
-            #    like_button.click()
-
-            #else:
-            #    xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]'
-
-            #    WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-            #        (By.XPATH, xpath)))
-
-             #   card = self.browser.find_element(By.XPATH, xpath)
-
-            #    action = ActionChains(self.browser)
-           #    action.drag_and_drop_by_offset(card, 200, 0).perform()
-
-            action = ActionChains(self.browser)
-            action.send_keys(Keys.ARROW_RIGHT).perform()
-            #time.sleep(1)
-            return True
-
-        except (TimeoutException, ElementClickInterceptedException):
-            self._get_home_page()
-
-        return False
-
-    def dislike(self):
-        try:
-            #if 'profile' in self.browser.current_url:
-            #    xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]/div[2]/div/div/div[2]/button'
-                # wait for element to appear
-            #    WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-            #        (By.XPATH, xpath)))
-
-            #    dislike_button = self.browser.find_element(By.XPATH, xpath)
-
-            #    dislike_button.click()
-            #else:
-
-            #    xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]'
-
-            #    WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-            #        (By.XPATH, xpath)))
-
-            #    card = self.browser.find_element(By.XPATH, xpath)
-
-            #    action = ActionChains(self.browser)
-            #    action.drag_and_drop_by_offset(card, -200, 0).perform()
-            
-            action = ActionChains(self.browser)
-            action.send_keys(Keys.ARROW_LEFT).perform()
-
-            #time.sleep(1)
-        except (TimeoutException, ElementClickInterceptedException):
-            self._get_home_page()
-
-    def superlike(self):
-        try:
-            if 'profile' in self.browser.current_url:
-                xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]/div[2]/div/div/div[3]/div/div/div/button'
-
-                # wait for element to appear
-                WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-                    (By.XPATH, xpath)))
-
-                superlike_button = self.browser.find_element(By.XPATH, xpath)
-
-                superlike_button.click()
-
+            before = self._profile_signature()
+            pending = getattr(self, '_pending_swipe', None)
+            if pending and before and before != pending[1] and not self.no_profiles_available():
+                # A slow transition completed after the previous confirmation timeout.
+                self._pending_swipe = None
+                if pending[0] == key:
+                    return True
+            if not before:
+                if not getattr(self, '_missing_profile_logged', False):
+                    print("PROFILE_NOT_READY: waiting for a visible profile")
+                    self._missing_profile_logged = True
+                time.sleep(1)
+                return False
+            self._missing_profile_logged = False
+            if self.no_profiles_available():
+                return False
+            if key == 'superlike':
+                if 'profile' in self.browser.current_url:
+                    xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]/div[2]/div/div/div[3]/div/div/div/button'
+                    WebDriverWait(self.browser, self.delay).until(
+                        EC.element_to_be_clickable((By.XPATH, xpath))).click()
+                else:
+                    card = self._visible_profile()
+                    ActionChains(self.browser).drag_and_drop_by_offset(card, 0, -200).perform()
             else:
-                xpath = f'{content}/div/div[1]/div/main/div[1]/div/div/div[1]'
+                ActionChains(self.browser).send_keys(key).perform()
 
-                WebDriverWait(self.browser, self.delay).until(EC.presence_of_element_located(
-                    (By.XPATH, xpath)))
+            self._pending_swipe = (key, before)
 
-                card = self.browser.find_element(By.XPATH, xpath)
+            def confirmed(_):
+                if self.no_profiles_available():
+                    return 'unavailable'
+                after = self._profile_signature()
+                return 'changed' if after and after != before else False
 
-                action = ActionChains(self.browser)
-                action.drag_and_drop_by_offset(card, 0, -200).perform()
+            result = WebDriverWait(self.browser, self.delay).until(confirmed)
+            self._pending_swipe = None
+            return result == 'changed'
+        except (TimeoutException, ElementClickInterceptedException,
+                StaleElementReferenceException, NoSuchElementException):
+            return False
 
-            time.sleep(1)
+    def like(self) -> bool:
+        return self._swipe(Keys.ARROW_RIGHT)
 
-        except (TimeoutException, ElementClickInterceptedException):
-            self._get_home_page()
+    def dislike(self) -> bool:
+        return self._swipe(Keys.ARROW_LEFT)
+
+    def superlike(self) -> bool:
+        return self._swipe('superlike')
 
     def _open_profile(self, second_try=False):
         if self._is_profile_opened(): return;

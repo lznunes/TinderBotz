@@ -14,6 +14,8 @@ import time
 import random
 import requests
 import atexit
+import threading
+from functools import wraps
 from pathlib import Path
 from shutil import which
 
@@ -33,12 +35,31 @@ from tinderbotz.helpers.xpaths import *
 from tinderbotz.addproxy import get_proxy_extension
 
 
+class ManualInterventionRequired(RuntimeError):
+    """A visible browser is required to continue."""
+
+
+def _exclusive_swipes(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        # setdefault also supports sessions constructed without browser startup in tests.
+        lock = self.__dict__.setdefault('_swipe_lock', threading.Lock())
+        if not lock.acquire(blocking=False):
+            raise RuntimeError("A swipe flow is already running for this session")
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            lock.release()
+    return run
+
+
 class Session:
     HOME_URL = "https://www.tinder.com/app/recs"
 
     def __init__(self, headless=False, store_session=True, proxy=None, user_data=False,
                  browser_executable_path=None):
         self.browser = None
+        self.headless = headless
         self.started = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         browser_path = (
             browser_executable_path
@@ -194,8 +215,25 @@ class Session:
         helper.add_photo(filepath)
 
     # Actions of the session
-    def login_manually(self):
+    def login_manually(self, timeout=30):
         """Keep the browser open while the user completes authentication."""
+        if getattr(self, 'headless', False):
+            self.browser.get(self.HOME_URL)
+            try:
+                WebDriverWait(self.browser, timeout).until(
+                    lambda browser: 'tinder.com/app/' in browser.current_url
+                    and any(element.is_displayed() for element in browser.find_elements(
+                        By.CSS_SELECTOR, '[href="/app/profile"], [data-testid="gamepadLike"]'
+                    ))
+                )
+            except TimeoutException as error:
+                raise ManualInterventionRequired(
+                    "Login salvo nao reconhecido no modo headless. Execute sem "
+                    "--headless, conclua o login, encerre com Ctrl+C e tente novamente "
+                    "usando o mesmo chrome_profile. Nao e possivel fazer login manual "
+                    "com a janela oculta."
+                ) from error
+            return
         self.browser.get("https://tinder.com/?lang=en")
         while True:
             input("Conclua o login no navegador. Depois, pressione ENTER aqui "
@@ -251,19 +289,30 @@ class Session:
         # store its userdata
         StorageHelper.store_match(match=match, directory='data/{}'.format(filename), filename=filename)
 
+    def _get_swipe_helper(self):
+        helper = getattr(self, '_swipe_helper', None)
+        if helper is None or helper.browser is not self.browser:
+            helper = GeomatchHelper(browser=self.browser)
+            self._swipe_helper = helper
+        elif '/app/recs' not in self.browser.current_url:
+            helper._get_home_page()
+        return helper
+
+    @_exclusive_swipes
     def like(self, amount=1, ratio='100%', sleep=1, randomize_sleep = True):
         
         initial_sleep = sleep
         ratio = float(ratio.split('%')[0]) / 100
 
         if self._is_logged_in():
-            helper = GeomatchHelper(browser=self.browser)
+            helper = self._get_swipe_helper()
             amount_liked = 0
             # handle one time up front, from then on check after every action instead of before
             self._handle_potential_popups()
             print("\nLiking profiles started.")
             while amount_liked < amount:
                 self._handle_potential_popups()
+                helper.wait_for_profiles()
                 # randomize sleep
                 if randomize_sleep:
                     sleep = random.uniform(0.5, 2.3) * initial_sleep
@@ -274,35 +323,32 @@ class Session:
                         self.session_data['like'] += 1
                         print(f"{amount_liked}/{amount} liked, sleep: {sleep}")
                 else:
-                    helper.dislike()
-                    # update for stats after session ended
-                    self.session_data['dislike'] += 1
+                    if helper.dislike():
+                        self.session_data['dislike'] += 1
 
                 self._handle_potential_popups()
                 time.sleep(sleep)
 
             self._print_liked_stats()
 
+    @_exclusive_swipes
     def dislike(self, amount=1):
-        if self._is_logged_in():
-            helper = GeomatchHelper(browser=self.browser)
-            for _ in range(amount):
-                self._handle_potential_popups()
-                helper.dislike()
+        self._swipe_amount('dislike', amount)
 
-                # update for stats after session ended
-                self.session_data['dislike'] += 1
-                #time.sleep(1)
-            self._print_liked_stats()
-
+    @_exclusive_swipes
     def superlike(self, amount=1):
+        self._swipe_amount('superlike', amount)
+
+    def _swipe_amount(self, action, amount):
         if self._is_logged_in():
-            helper = GeomatchHelper(browser=self.browser)
-            for _ in range(amount):
+            helper = self._get_swipe_helper()
+            completed = 0
+            while completed < amount:
                 self._handle_potential_popups()
-                helper.superlike()
-                # update for stats after session ended
-                self.session_data['superlike'] += 1
+                helper.wait_for_profiles()
+                if getattr(helper, action)():
+                    self.session_data[action] += 1
+                    completed += 1
                 time.sleep(1)
             self._print_liked_stats()
 
@@ -394,6 +440,11 @@ class Session:
 
         helper = PopupHelper(self.browser, on_match=notify_match)
         while not helper.dismiss():
+            if getattr(self, 'headless', False):
+                raise ManualInterventionRequired(
+                    "Popup nao reconhecido no modo headless. Execute sem --headless "
+                    "para fechar o aviso no navegador."
+                )
             input("Popup sem opcao de fechar reconhecida. Feche-o no navegador e "
                   "pressione ENTER para continuar (Ctrl+C para cancelar): ")
         return None
